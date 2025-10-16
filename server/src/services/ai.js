@@ -1,6 +1,25 @@
 let fetchFn;
 try { fetchFn = global.fetch || require('node-fetch'); } catch (_) { fetchFn = null; }
 
+let lastOllamaFailAt = 0;
+const OLLAMA_COOLDOWN_MS = Number(process.env.OLLAMA_COOLDOWN_MS || 30000);
+
+function hasInterests(interests) {
+  return Array.isArray(interests) && interests.filter(Boolean).length > 0;
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
+  if (!fetchFn) throw new Error('fetch not available');
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const id = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const resp = await fetchFn(url, { ...options, signal: controller ? controller.signal : undefined });
+    return resp;
+  } finally {
+    if (id) clearTimeout(id);
+  }
+}
+
 async function getOpenAIClient() {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
@@ -112,6 +131,11 @@ function buildGraphFromCareers(interests, careers) {
 async function getRecommendations(interests, { provider, model } = {}) {
   const prov = provider || process.env.AI_PROVIDER || 'openai';
   const mdl = model || (prov === 'gemini' ? process.env.GEMINI_MODEL || 'gemini-1.5-flash' : process.env.OPENAI_MODEL || 'gpt-4o-mini');
+
+  // Fast path: if no interests provided, don't call external providers
+  if (!hasInterests(interests)) {
+    return sample(interests, { provider: prov, model: mdl });
+  }
   if ((prov === 'openai' && !process.env.OPENAI_API_KEY) ||
       (prov === 'gemini' && !process.env.GEMINI_API_KEY)) {
     return sample(interests, { provider: prov, model: mdl });
@@ -120,10 +144,21 @@ async function getRecommendations(interests, { provider, model } = {}) {
   if (prov === 'ollama') {
     try {
       const host = process.env.OLLAMA_HOST || 'http://localhost:11434';
+      if (!fetchFn) {
+        // No fetch available in this Node version and node-fetch not installed → fall back safely
+        return sample(interests, { provider: prov, model: mdl });
+      }
+      if (String(process.env.OLLAMA_ENABLED || 'true').toLowerCase() === 'false') {
+        return sample(interests, { provider: prov, model: mdl });
+      }
+      // Cooldown if recent failure to avoid repeated timeouts
+      if (Date.now() - lastOllamaFailAt < OLLAMA_COOLDOWN_MS) {
+        return sample(interests, { provider: prov, model: mdl });
+      }
       // Ask only for careers JSON; we'll build the graph deterministically
       const careersPrompt = `You are an expert career analyst. Given user interests: [${(interests||[]).join(', ')}], output ONLY valid JSON (no markdown, no code fences) with this shape: {"careers": [ { "title": string, "summary": string, "trendingRoles": string[], "inDemandSkills": string[] } ] }`;
       const body = { model: mdl || 'llama3', prompt: careersPrompt, stream: false, options: { temperature: 0.7 } };
-      const resp = await fetchFn(`${host}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const resp = await fetchWithTimeout(`${host}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, Number(process.env.OLLAMA_TIMEOUT_MS || 5000));
       if (!resp.ok) throw new Error(`ollama status ${resp.status}`);
       const json = await resp.json();
       const content = (json?.response || '{}').replace(/^```json\n?|```$/g, '');
@@ -134,7 +169,8 @@ async function getRecommendations(interests, { provider, model } = {}) {
       if (!built.nodes.length) return sample(interests, { provider: prov, model: mdl });
       return { aiGenerated: true, provider: prov, model: mdl, careers, ...built };
     } catch (e) {
-      console.error('ollama error', e);
+      lastOllamaFailAt = Date.now();
+      console.warn('ollama fallback:', (e && e.message) ? e.message : String(e));
       return sample(interests, { provider: prov, model: mdl });
     }
   }

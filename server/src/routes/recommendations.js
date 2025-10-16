@@ -18,8 +18,17 @@ router.get('/', async (req, res) => {
 router.post('/', async (req, res) => {
   try {
     const { interests, provider, model } = req.body || {};
-    const data = await getRecommendations(interests || [], { provider, model });
-    res.json(data);
+    const ints = Array.isArray(interests) ? interests : (typeof interests === 'string' ? interests.split(',').map(s => s.trim()).filter(Boolean) : []);
+    const data = await getRecommendations(ints, { provider, model });
+    // Ensure we always send valid shapes even on partial failures
+    res.json({
+      aiGenerated: !!data.aiGenerated,
+      provider: data.provider || String(provider || 'fallback'),
+      model: data.model || String(model || 'sample'),
+      careers: Array.isArray(data.careers) ? data.careers : [],
+      nodes: Array.isArray(data.nodes) ? data.nodes : [],
+      edges: Array.isArray(data.edges) ? data.edges : [],
+    });
   } catch (err) {
     console.error('recommendations error', err);
     res.status(200).json({

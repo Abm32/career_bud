@@ -1,14 +1,9 @@
 import { useRef, useState, useEffect } from 'react';
+import { useCareerStore } from '../store/careerStore';
 import * as THREE from 'three';
 
-// Mock store for demonstration
-const mockCareers = [
-  { id: 1, title: 'Data Science', summary: 'Transform data into insights', trendingRoles: ['ML Engineer', 'Data Analyst'], inDemandSkills: ['Python', 'TensorFlow', 'SQL'] },
-  { id: 2, title: 'Web Development', summary: 'Build modern web experiences', trendingRoles: ['Frontend Dev', 'Full Stack'], inDemandSkills: ['React', 'Node.js', 'TypeScript'] },
-  { id: 3, title: 'Cloud Computing', summary: 'Scale infrastructure globally', trendingRoles: ['Cloud Architect', 'DevOps'], inDemandSkills: ['AWS', 'Docker', 'Kubernetes'] },
-  { id: 4, title: 'Cybersecurity', summary: 'Protect digital assets', trendingRoles: ['Security Analyst', 'Pentester'], inDemandSkills: ['Network Security', 'Cryptography'] },
-  { id: 5, title: 'AI & Robotics', summary: 'Build intelligent systems', trendingRoles: ['AI Researcher', 'Robotics Engineer'], inDemandSkills: ['PyTorch', 'Computer Vision', 'ROS'] },
-];
+// Colors to map careers to different star hues
+const starColors = [0x8ab4ff, 0xff6b9d, 0x4dd4ff, 0xa78bfa, 0xfbbf24];
 
 export default function Universe() {
   const mountRef = useRef(null);
@@ -18,6 +13,8 @@ export default function Universe() {
   const starsRef = useRef([]);
   const [selected, setSelected] = useState(null);
   const [hoveredIndex, setHoveredIndex] = useState(null);
+  const [hoveredLabel, setHoveredLabel] = useState({ x: 0, y: 0, text: '', visible: false });
+  const careers = useCareerStore((s) => s.careers);
 
   useEffect(() => {
     if (!mountRef.current) return;
@@ -175,27 +172,27 @@ export default function Universe() {
     cometGroup.add(tail);
     scene.add(cometGroup);
 
-    // Career stars
-    const starColors = [0x8ab4ff, 0xff6b9d, 0x4dd4ff, 0xa78bfa, 0xfbbf24];
-    mockCareers.forEach((career, i) => {
-      const angle = (i / mockCareers.length) * Math.PI * 2;
-      const radius = 6;
+    // Career stars from store
+    const buildCareerStar = (career, i, total) => {
+      const angle = (i / Math.max(total, 1)) * Math.PI * 2;
+      const radius = 6 + (i % 3) * 0.5; // slight variance
       const height = Math.sin(i * 1.5) * 2;
-      
+
       const starGroup = new THREE.Group();
-      
+
       // Glow
       const glowGeo = new THREE.SphereGeometry(0.6, 16, 16);
-      const glowMat = new THREE.MeshBasicMaterial({ 
-        color: starColors[i % starColors.length], 
-        transparent: true, 
-        opacity: 0.2 
+      const glowMat = new THREE.MeshBasicMaterial({
+        color: starColors[i % starColors.length],
+        transparent: true,
+        opacity: 0.2
       });
       const glowMesh = new THREE.Mesh(glowGeo, glowMat);
       starGroup.add(glowMesh);
-      
-      // Main star
-      const starGeo = new THREE.SphereGeometry(0.4, 24, 24);
+
+      // Main star size hints: more skills -> slightly bigger
+      const sizeBoost = Math.min((career?.inDemandSkills?.length || 0) * 0.03, 0.3);
+      const starGeo = new THREE.SphereGeometry(0.4 + sizeBoost, 24, 24);
       const starMat = new THREE.MeshStandardMaterial({
         color: starColors[i % starColors.length],
         emissive: starColors[i % starColors.length],
@@ -205,18 +202,27 @@ export default function Universe() {
       });
       const starMesh = new THREE.Mesh(starGeo, starMat);
       starGroup.add(starMesh);
-      
+
       // Core
       const coreGeo = new THREE.SphereGeometry(0.2, 16, 16);
       const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
       const core = new THREE.Mesh(coreGeo, coreMat);
       starGroup.add(core);
-      
+
       starGroup.position.set(Math.cos(angle) * radius, height, Math.sin(angle) * radius);
       starGroup.userData = { career, index: i, glow: glowMesh, mainStar: starMesh };
-      scene.add(starGroup);
-      starsRef.current.push(starGroup);
-    });
+      return starGroup;
+    };
+
+    const addCareerStars = (list) => {
+      (list || []).forEach((career, i) => {
+        const starGroup = buildCareerStar(career, i, list.length);
+        scene.add(starGroup);
+        starsRef.current.push(starGroup);
+      });
+    };
+
+    addCareerStars(careers && careers.length ? careers : []);
 
     // Mouse interaction
     const raycaster = new THREE.Raycaster();
@@ -235,11 +241,18 @@ export default function Universe() {
         if (obj.userData.career) {
           setHoveredIndex(obj.userData.index);
           document.body.style.cursor = 'pointer';
+          // Project 3D position to 2D screen for label
+          const worldPos = obj.position.clone();
+          const projected = worldPos.clone().project(camera);
+          const x = (projected.x * 0.5 + 0.5) * rect.width + rect.left;
+          const y = (-projected.y * 0.5 + 0.5) * rect.height + rect.top;
+          setHoveredLabel({ x, y, text: obj.userData.career.title || 'Career', visible: true });
           return;
         }
       }
       setHoveredIndex(null);
       document.body.style.cursor = 'default';
+      setHoveredLabel((l) => ({ ...l, visible: false }));
     };
 
     const onClick = (event) => {
@@ -382,7 +395,7 @@ export default function Universe() {
       }
       renderer.dispose();
     };
-  }, []);
+  }, [careers]);
 
   useEffect(() => {
     starsRef.current.forEach((starGroup) => {
@@ -400,9 +413,18 @@ export default function Universe() {
       <div className="relative">
         <div ref={mountRef} className="w-full h-full" />
         
+        {hoveredLabel.visible && (
+          <div
+            className="absolute -translate-x-1/2 -translate-y-6 pointer-events-none px-2 py-1 rounded bg-black/70 border border-white/10 text-white text-xs shadow"
+            style={{ left: hoveredLabel.x, top: hoveredLabel.y }}
+          >
+            {hoveredLabel.text}
+          </div>
+        )}
+
         <div className="absolute top-6 left-6 bg-black/60 backdrop-blur-md border border-white/10 rounded-lg px-4 py-3 pointer-events-none">
           <div className="text-white/60 text-sm">Your Career Universe</div>
-          <div className="text-white text-lg font-semibold">{mockCareers.length} Domains</div>
+          <div className="text-white text-lg font-semibold">{(careers || []).length} Domains</div>
         </div>
       </div>
       
