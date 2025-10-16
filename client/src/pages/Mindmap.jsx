@@ -1,74 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-
-// Mock API for demonstration - replace with your actual API
-const mockApi = {
-  post: async (url, data) => {
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    return {
-      data: {
-        aiGenerated: true,
-        provider: 'OpenAI',
-        model: 'GPT-4',
-        careers: [
-          { 
-            id: 1, 
-            title: 'Data Science', 
-            summary: 'Transform data into insights',
-            trendingRoles: ['ML Engineer', 'Data Analyst'],
-            inDemandSkills: ['Python', 'TensorFlow', 'SQL']
-          },
-          { 
-            id: 2, 
-            title: 'Web Development', 
-            summary: 'Build modern web experiences',
-            trendingRoles: ['Frontend Dev', 'Full Stack'],
-            inDemandSkills: ['React', 'Node.js', 'TypeScript']
-          },
-          { 
-            id: 3, 
-            title: 'Cloud Computing', 
-            summary: 'Scale infrastructure globally',
-            trendingRoles: ['Cloud Architect', 'DevOps'],
-            inDemandSkills: ['AWS', 'Docker', 'Kubernetes']
-          }
-        ],
-        nodes: [
-          { id: '1', data: { label: data.interests[0] || 'AI', type: 'interest' }, position: { x: 0, y: 0 } },
-          { id: '2', data: { label: data.interests[1] || 'Programming', type: 'interest' }, position: { x: 260, y: 0 } },
-          { id: '3', data: { label: data.interests[2] || 'Data', type: 'interest' }, position: { x: 520, y: 0 } },
-          { id: '4', data: { label: 'Machine Learning', type: 'skill' }, position: { x: 0, y: 180 } },
-          { id: '5', data: { label: 'Python', type: 'skill' }, position: { x: 260, y: 180 } },
-          { id: '6', data: { label: 'JavaScript', type: 'skill' }, position: { x: 520, y: 180 } },
-          { id: '7', data: { label: 'AWS', type: 'skill' }, position: { x: 780, y: 180 } },
-          { id: '8', data: { label: 'Data Science', type: 'career', summary: 'Transform data into insights', trendingRoles: ['ML Engineer', 'Data Analyst'], inDemandSkills: ['Python', 'TensorFlow'] }, position: { x: 0, y: 360 } },
-          { id: '9', data: { label: 'Web Development', type: 'career', summary: 'Build modern web experiences', trendingRoles: ['Frontend Dev'], inDemandSkills: ['React', 'Node.js'] }, position: { x: 520, y: 360 } },
-          { id: '10', data: { label: 'Cloud Computing', type: 'career', summary: 'Scale infrastructure globally', trendingRoles: ['Cloud Architect'], inDemandSkills: ['AWS', 'Docker'] }, position: { x: 780, y: 360 } },
-        ],
-        edges: [
-          { id: 'e1-4', source: '1', target: '4' },
-          { id: 'e1-5', source: '1', target: '5' },
-          { id: 'e2-5', source: '2', target: '5' },
-          { id: 'e2-6', source: '2', target: '6' },
-          { id: 'e3-6', source: '3', target: '6' },
-          { id: 'e3-7', source: '3', target: '7' },
-          { id: 'e4-8', source: '4', target: '8' },
-          { id: 'e5-8', source: '5', target: '8' },
-          { id: 'e5-9', source: '5', target: '9' },
-          { id: 'e6-9', source: '6', target: '9' },
-          { id: 'e7-10', source: '7', target: '10' },
-        ]
-      }
-    };
-  }
-};
-
-// Mock store - replace with useCareerStore()
-const mockStore = {
-  interests: ['AI', 'Programming', 'Data'],
-  aiProvider: 'OpenAI',
-  aiModel: 'GPT-4'
-};
+import { useCareerStore } from '../store/careerStore';
+import { api } from '../services/api';
 
 export default function Mindmap() {
   const mountRef = useRef(null);
@@ -82,21 +15,43 @@ export default function Mindmap() {
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(false);
   const [graph, setGraph] = useState({ nodes: [], edges: [] });
-  const [careers, setCareers] = useState([]);
+  const [careers, setCareersLocal] = useState([]);
   const [meta, setMeta] = useState({ aiGenerated: false, provider: '', model: '' });
 
-  // Replace with your actual store
-  const interests = mockStore.interests;
-  const aiProvider = mockStore.aiProvider;
-  const aiModel = mockStore.aiModel;
+  // Store
+  const { interests, aiProvider, aiModel, setCareers, setGraph: setStoreGraph } = useCareerStore();
 
-  // Fetch data on mount
+  const isCareerNode = (n) => !!(n?.data?.summary || Array.isArray(n?.data?.inDemandSkills) || String(n?.id || '').startsWith('career-'));
+  const isInterestNode = (n) => {
+    const label = n?.data?.label;
+    return Array.isArray(interests) && interests.includes(label);
+  };
+  const isSkillNode = (n) => !isCareerNode(n) && !isInterestNode(n);
+
+  const related = React.useMemo(() => {
+    if (!selected || !graph?.edges?.length || !graph?.nodes?.length) return { interests: [], skills: [], careers: [] };
+    const selectedId = graph.nodes.find((n) => (n?.data?.label || n?.id) === (selected.data?.label || selected.data?.title))?.id;
+    const id = selectedId || selected.data?.id || selected?.id;
+    if (!id) return { interests: [], skills: [], careers: [] };
+    const neighborIds = new Set();
+    for (const e of graph.edges) {
+      if (e.source === id) neighborIds.add(e.target);
+      if (e.target === id) neighborIds.add(e.source);
+    }
+    const neighborNodes = graph.nodes.filter((n) => neighborIds.has(n.id));
+    return {
+      interests: neighborNodes.filter(isInterestNode),
+      skills: neighborNodes.filter(isSkillNode),
+      careers: neighborNodes.filter(isCareerNode),
+    };
+  }, [selected, graph, interests]);
+
+  // Fetch data when interests/provider/model change
   useEffect(() => {
     const fetchData = async () => {
       setLoading(true);
       try {
-        // Replace mockApi with your actual api
-        const { data } = await mockApi.post('/api/recommendations', { 
+        const { data } = await api.post('/api/recommendations', { 
           interests, 
           provider: aiProvider, 
           model: aiModel 
@@ -108,11 +63,16 @@ export default function Mindmap() {
           model: data.model 
         });
         
-        setCareers(data.careers || []);
-        setGraph({ 
+        const careersResp = data.careers || [];
+        const graphResp = { 
           nodes: data.nodes || [], 
           edges: data.edges || [] 
-        });
+        };
+        setCareersLocal(careersResp);
+        setGraph(graphResp);
+        // update store for other pages (e.g., Universe)
+        setCareers(careersResp);
+        setStoreGraph(graphResp);
       } catch (e) {
         console.error('Failed to load data:', e);
       } finally {
@@ -461,7 +421,7 @@ export default function Mindmap() {
     setSelected(null);
     setLoading(true);
     try {
-      const { data } = await mockApi.post('/api/recommendations', { 
+      const { data } = await api.post('/api/recommendations', { 
         interests, 
         provider: aiProvider, 
         model: aiModel 
@@ -473,11 +433,15 @@ export default function Mindmap() {
         model: data.model 
       });
       
-      setCareers(data.careers || []);
-      setGraph({ 
+      const careersResp = data.careers || [];
+      const graphResp = { 
         nodes: data.nodes || [], 
         edges: data.edges || [] 
-      });
+      };
+      setCareersLocal(careersResp);
+      setGraph(graphResp);
+      setCareers(careersResp);
+      setStoreGraph(graphResp);
     } catch (e) {
       console.error('Failed to regenerate:', e);
     } finally {
@@ -593,6 +557,42 @@ export default function Mindmap() {
                 <p className="text-white/70 text-sm leading-relaxed">{selected.data.summary}</p>
               )}
             </div>
+
+            {(related.interests.length > 0) && (
+              <div>
+                <div className="text-yellow-300 text-xs font-semibold uppercase tracking-wider mb-2">Related Interests</div>
+                <div className="flex flex-wrap gap-2">
+                  {related.interests.map((n) => (
+                    <span key={n.id} className="px-2 py-1 rounded-full border border-white/10 bg-white/5 text-white/80 text-xs">{n.data?.label}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(related.skills.length > 0) && (
+              <div>
+                <div className="text-cyan-300 text-xs font-semibold uppercase tracking-wider mb-2">Related Skills</div>
+                <div className="flex flex-wrap gap-2">
+                  {related.skills.map((n) => (
+                    <span key={n.id} className="px-2 py-1 rounded-full bg-gradient-to-r from-cyan-500/10 to-blue-500/10 border border-cyan-500/30 text-cyan-300 text-xs">{n.data?.label}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(related.careers.length > 0) && (
+              <div>
+                <div className="text-pink-300 text-xs font-semibold uppercase tracking-wider mb-2">Related Careers</div>
+                <ul className="space-y-2">
+                  {related.careers.map((n) => (
+                    <li key={n.id} className="border border-white/10 rounded-lg p-3 bg-white/5 text-white/80 text-sm">
+                      <div className="font-medium">{n.data?.label}</div>
+                      {n.data?.summary && <div className="text-white/60 text-xs mt-1">{n.data.summary}</div>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {selected.data?.trendingRoles && selected.data.trendingRoles.length > 0 && (
               <div>
